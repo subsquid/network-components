@@ -319,23 +319,27 @@ impl Controller {
             None => return Err("unknown dataset")
         };
 
-        if Self::import_new_chunks(chunks, &mut new_chunks) {
-            let height = self.datasets_height.get(dataset).unwrap();
-            if let Some(chunk) = chunks.last() {
-                let last_block = chunk.last_block();
-                let value = height.confirmed.load(Ordering::Relaxed);
-                if value == INITIAL_VALUE {
-                    height.confirmed.store(last_block.into(), Ordering::Relaxed);
-                    height.pending.store(last_block.into(), Ordering::Relaxed);
-                } else {
-                    height.pending.store(last_block.into(), Ordering::Relaxed);
-                }
+        // The caller must treat this as a failed sync: a schedule over a partial
+        // chunk list tells every worker to drop the data it holds.
+        if !Self::import_new_chunks(chunks, &mut new_chunks) {
+            return Err("new chunks overlap or leave a gap")
+        }
+
+        let height = self.datasets_height.get(dataset).unwrap();
+        if let Some(chunk) = chunks.last() {
+            let last_block = chunk.last_block();
+            let value = height.confirmed.load(Ordering::Relaxed);
+            if value == INITIAL_VALUE {
+                height.confirmed.store(last_block.into(), Ordering::Relaxed);
+                height.pending.store(last_block.into(), Ordering::Relaxed);
             } else {
-                let value = height.confirmed.load(Ordering::Relaxed);
-                if value == INITIAL_VALUE {
-                    height.confirmed.store(EMPTY_VALUE, Ordering::Relaxed);
-                    height.pending.store(EMPTY_VALUE, Ordering::Relaxed);
-                }
+                height.pending.store(last_block.into(), Ordering::Relaxed);
+            }
+        } else {
+            let value = height.confirmed.load(Ordering::Relaxed);
+            if value == INITIAL_VALUE {
+                height.confirmed.store(EMPTY_VALUE, Ordering::Relaxed);
+                height.pending.store(EMPTY_VALUE, Ordering::Relaxed);
             }
         }
 
@@ -727,5 +731,30 @@ mod tests {
         assert!(holders.contains(&controller.get_worker("0", 0).unwrap().unwrap()));
         assert!(holders.contains(&controller.get_worker("0", 5).unwrap().unwrap()));
         assert!(holders.contains(&controller.get_worker("0", 10).unwrap().unwrap()));
+    }
+
+    #[test]
+    fn rejects_chunks_with_gap_or_overlap() {
+        let controller = ControllerBuilder::new()
+            .set_datasets([("0".to_string(), ("0".to_string(), None))])
+            .build();
+        let ds = "0".to_string();
+
+        let with_gap = vec![
+            DataChunk::new(0, 0, 10, "".to_string()),
+            DataChunk::new(0, 20, 30, "".to_string())
+        ];
+        assert!(controller.update_dataset(&ds, with_gap).is_err());
+        assert_eq!(controller.get_height("0").unwrap(), None);
+
+        controller.update_dataset(&ds, vec![DataChunk::new(0, 0, 10, "".to_string())]).unwrap();
+        assert_eq!(controller.get_height("0").unwrap(), Some(10));
+
+        let overlap = vec![DataChunk::new(0, 5, 15, "".to_string())];
+        assert!(controller.update_dataset(&ds, overlap).is_err());
+        assert_eq!(controller.get_height("0").unwrap(), Some(10));
+
+        controller.update_dataset(&ds, vec![DataChunk::new(0, 11, 20, "".to_string())]).unwrap();
+        assert_eq!(controller.get_height("0").unwrap(), Some(20));
     }
 }

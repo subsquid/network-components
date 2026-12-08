@@ -63,6 +63,8 @@ async fn update_datasets(controller: &Arc<Controller>, datasets: &Vec<Dataset>) 
 
             if let Err(err) = controller.update_dataset(dataset.url(), chunks) {
                 error!("failed to update dataset {}: {:?}", dataset.url(), err);
+                DATASET_SYNC_ERRORS.with_label_values(&[dataset.url()]).inc();
+                return false
             }
             true
         }));
